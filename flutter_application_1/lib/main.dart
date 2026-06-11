@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:youtube_player_flutter/youtube_player_flutter.dart';
@@ -243,24 +244,50 @@ class _YouTubePlayerScreenState extends State<YouTubePlayerScreen> {
     }
   }
 
+  Future<double> _readCurrentTime() async {
+    try {
+      return await _controller.currentTime;
+    } catch (_) {
+      return _position.inMilliseconds / 1000.0;
+    }
+  }
+
+  Future<void> _seekToSeconds(double seconds, {bool allowSeekAhead = true}) {
+    if (kIsWeb) {
+      // Web iframe bridge only supports single-arg player calls.
+      return _controller.webViewController.runJavaScript(
+        'player.seekTo($seconds);',
+      );
+    }
+    return _controller.seekTo(
+      seconds: seconds,
+      allowSeekAhead: allowSeekAhead,
+    );
+  }
+
+  Future<void> _syncPositionFromPlayer() async {
+    final actual = await _readCurrentTime();
+    if (!mounted) return;
+    setState(() {
+      _position = Duration(milliseconds: (actual * 1000).round());
+    });
+  }
+
   Future<void> _skipSeconds(int seconds) async {
     HapticFeedback.selectionClick();
-    final current = _position.inMilliseconds > 0
-        ? _position.inSeconds.toDouble()
-        : await _controller.currentTime;
-    final max = _duration.inSeconds.toDouble();
-    final target =
-        (current + seconds).clamp(0.0, max > 0 ? max : current + seconds);
-    final nextPosition = Duration(milliseconds: (target * 1000).round());
+
+    final current = await _readCurrentTime();
+    final maxSeconds = _duration.inMilliseconds > 0
+        ? _duration.inMilliseconds / 1000.0
+        : current + seconds.abs();
+    final target = (current + seconds).clamp(0.0, maxSeconds);
 
     setState(() {
-      _isSeeking = true;
-      _position = nextPosition;
+      _position = Duration(milliseconds: (target * 1000).round());
     });
 
-    await _controller.seekTo(seconds: target, allowSeekAhead: true);
-
-    if (mounted) setState(() => _isSeeking = false);
+    await _seekToSeconds(target);
+    await _syncPositionFromPlayer();
   }
 
   Future<void> _toggleMute() async {
@@ -419,14 +446,13 @@ class _YouTubePlayerScreenState extends State<YouTubePlayerScreen> {
                           onChangeEnd: (value) async {
                             final maxMs = _duration.inMilliseconds;
                             if (maxMs <= 0) {
-                              _isSeeking = false;
+                              setState(() => _isSeeking = false);
                               return;
                             }
-                            await _controller.seekTo(
-                              seconds: value * _duration.inSeconds,
-                              allowSeekAhead: true,
-                            );
-                            _isSeeking = false;
+                            await _seekToSeconds(value * maxMs / 1000.0);
+                            if (!mounted) return;
+                            setState(() => _isSeeking = false);
+                            await _syncPositionFromPlayer();
                           },
                         ),
                       ),
